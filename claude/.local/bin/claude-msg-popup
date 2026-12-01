@@ -1,0 +1,9 @@
+#!/bin/zsh
+# Popup body for the middle-click on a tmux window tab (tmux.conf): shows what Claude last said or
+# asked in window $1 (stored by claude-tmux-alert in @claude_msg). Any key closes it.
+msg=$(tmux show-options -wqv -t "$1" @claude_msg)
+print -r -- "${msg:-No message from Claude in this window yet.}" | fold -s -w 46
+print
+print -P '%F{8}closes after 5 s or on any key%f'
+read -rsk1 -t 5   # closes itself after 5 s, or on any key
+exit 0

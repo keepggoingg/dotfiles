@@ -1,0 +1,41 @@
+#!/bin/zsh
+# Claude Code Stop/Notification hook: ring the bell in the tmux pane that runs this chat, so tmux
+# flags its window tab (window_bell_flag, styled in tmux/theme.conf), and keep what Claude said or
+# asked in the window option @claude_msg (shown by the middle-click popup on the tab, see tmux.conf).
+# tmux clears the flag when you open the window and ignores the bell for the window you are viewing.
+[[ -n $TMUX && -n $TMUX_PANE ]] || exit 0
+payload=$(cat)
+msg=$(print -r -- $payload | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+m = d.get("message") or ""
+if not m and d.get("transcript_path"):
+    try:
+        for line in reversed(open(d["transcript_path"]).read().splitlines()):
+            e = json.loads(line)
+            if e.get("type") == "assistant":
+                t = "".join(b.get("text", "") for b in e["message"]["content"] if b.get("type") == "text")
+                if t.strip():
+                    m = t.strip(); break
+    except Exception:
+        pass
+print(m[:1500])' 2>/dev/null)
+[[ -n $msg ]] && tmux set-option -w -t "$TMUX_PANE" @claude_msg "$msg" 2>/dev/null
+tty=$(tmux display-message -p -t "$TMUX_PANE" '#{pane_tty}' 2>/dev/null) || exit 0
+[[ -w $tty ]] && printf '\a' > "$tty"
+
+# macOS notification with a preview, unless you are already looking at this window.
+# CLAUDE_NOTIFY_ALWAYS=1 forces it (for testing).
+looking=$(tmux display-message -p -t "$TMUX_PANE" '#{&&:#{window_active},#{session_attached}}' 2>/dev/null)
+focused=$(tmux list-clients -F '#{client_flags}' 2>/dev/null | grep -c focused)
+if [[ -n $CLAUDE_NOTIFY_ALWAYS || $looking != 1 || $focused == 0 ]]; then
+  title="Claude · $(tmux display-message -p -t "$TMUX_PANE" '#W' 2>/dev/null)"
+  body=${${msg//$'\n'/ }:-Needs your attention}
+  body=${body[1,140]}
+  if command -v terminal-notifier >/dev/null; then
+    terminal-notifier -title "$title" -message "$body" -group "claude-$TMUX_PANE" -activate com.mitchellh.ghostty >/dev/null 2>&1
+  else
+    osascript -e 'on run {t, b}' -e 'display notification b with title t' -e 'end run' "$title" "$body" >/dev/null 2>&1
+  fi
+fi
+exit 0
