@@ -38,7 +38,7 @@ alias claude-personal='CLAUDE_CONFIG_DIR=$HOME/.claude-personal claude'
 #                                             (PDF/video: first page/frame; `o` opens the real file)
 #   audio -> plays it (any key stops)       text/code/JSON/markdown -> bat in a pager
 #   anything else -> file info
-# Keys: any key = next, q = quit, o = open in the default app. Images vanish when you leave.
+# Keys: j/l/any key = next, k/h = back, q = quit, o = open in the default app. Images vanish when you leave.
 # Images are sent as a file path only (kitty protocol t=f), so it is instant even through tmux.
 # `preview -x` deletes images a crashed preview left behind.
 _preview_clear() {
@@ -72,21 +72,66 @@ _preview_png() {
   [[ -s $out ]] && print -r -- "$out"
 }
 
+# One alternate-screen session for the whole run (no flashing between screens): enter once, then clear.
+# Images drawn through tmux passthrough belong to Ghostty, not to a tmux window or session, so they
+# would stay on screen when you switch. While preview is open, this pane carries @preview_active and
+# two global hooks (idempotent, no-ops when no preview is open) run a helper on every window/session
+# switch: it deletes all images on the client terminals (written straight to the tty, since a hidden
+# pane's own passthrough is dropped) and sends a fake focus-in (CSI I) to each visible preview pane,
+# which replays its last frame. Moving between panes of one window leaves the images alone.
+_preview_focus_on() {
+  printf '\e[?1004h'
+  [[ -n $TMUX ]] || return
+  local w=${TMPDIR:-/tmp}/preview-sync.sh
+  cat > $w <<'SH'
+for t in $(tmux list-clients -F '#{client_tty}'); do printf '\033_Ga=d,q=2\033\\' > "$t"; done
+for p in $(tmux list-panes -a -f '#{&&:#{@preview_active},#{&&:#{window_active},#{session_attached}}}' -F '#{pane_id}'); do
+  tmux send-keys -t "$p" -l "$(printf '\033[I')"
+done
+SH
+  tmux set-option -p -t "$TMUX_PANE" @preview_active 1 \; \
+       set-hook -g 'client-session-changed[77]' "run-shell -b 'sh $w'" \; \
+       set-hook -g 'session-window-changed[77]' "run-shell -b 'sh $w'" 2>/dev/null
+}
+_preview_focus_off() {
+  printf '\e[?1004l'
+  [[ -n $TMUX ]] && tmux set-option -pu -t "$TMUX_PANE" @preview_active 2>/dev/null
+}
+# Read one key into $key. Focus events become focus_in/focus_out, arrows become l/h/j/k, a lone Esc is q.
+_preview_readkey() {
+  local c rest
+  read -rsk1 c
+  if [[ $c == $'\e' ]]; then
+    rest=''; read -rsk2 -t 0.05 rest 2>/dev/null
+    case $rest in
+      '[O') key=focus_out ;; '[I') key=focus_in ;;
+      '[C') key=l ;; '[D') key=h ;; '[B') key=j ;; '[A') key=k ;;
+      '') key=q ;; *) key=ignored ;;
+    esac
+  else key=$c; fi
+}
+
+_preview_alt_on() { _preview_clear; oldids=(); lastvis=0; (( inalt )) || { printf '\e[?1049h'; inalt=1; _preview_focus_on; }; printf '\e[2J\e[H'; }
+_preview_alt_off() { (( inalt )) && { _preview_focus_off; printf '\e[?1049l'; inalt=0; }; }
+
 preview() {
   zmodload zsh/mathfunc 2>/dev/null
   setopt local_options local_traps
-  local rows=24 opt key a f k p n i j start col used d w h
-  local gap=2 pre='' post='' st=$'\e\\'
+  local inalt=0 imgseq=0 lastvis=0 frame piece id imgs redrawframe rows=24 opt key a f k p n i j cur col used d w h first last dir label samedir
+  local gap=2 pre='' post='' e2='' st=$'\e\\'
   while getopts "r:x" opt; do
     case $opt in r) rows=$OPTARG ;; x) _preview_clear; return ;; *) return 1 ;; esac
   done
   shift $((OPTIND-1))
   local lines=${LINES:-$(tput lines)} cols=${COLUMNS:-$(tput cols)}
   (( rows > lines - 3 )) && rows=$(( lines - 3 ))   # leave room for the caption
-  [[ -n $TMUX ]] && { pre=$'\ePtmux;\e'; st=$'\e\e\\'; post=$'\e\\'; }
+  [[ -n $TMUX ]] && { pre=$'\ePtmux;\e'; e2=$'\e'; st=$'\e\e\\'; post=$'\e\\'; }
 
-  local -a files
-  for a in "${@:-.}"; do
+  local -a files args
+  for a in "${@:-.}"; do   # a quoted wildcard that matched nothing as a file is expanded here
+    if [[ ! -e $a && $a == *[\*\?\[]* ]]; then args+=(${~a}(N)); else args+=("$a"); fi
+  done
+  for a in "${args[@]}"; do
     if [[ -d $a ]]; then
       files+=("${(@f)$(find "$a" \( -name '.*' -o -name node_modules -o -name build \) -not -path "$a" -prune -o -type f -print | sort)}")
     else
@@ -103,10 +148,11 @@ r,c,x,y=struct.unpack("HHHH",fcntl.ioctl(open("/dev/tty"),termios.TIOCGWINSZ,b"\
 print(round((y/r)/(x/c),3) if x and y else 2.2)' 2>/dev/null)
   [[ $ratio == <->.<-> ]] || ratio=2.2
 
-  trap '_preview_clear; printf "\e[?1049l"; return 130' INT
-  local -a pngs names kinds ws paths txt
+  trap '_preview_clear; _preview_alt_off; return 130' INT
+  local -a pngs names kinds ws paths txt hist oldids newids
   i=1
   while (( i <= n )); do
+    cur=$i
     f=${files[i]}; k=$(_preview_kind "$f")
     pngs=() names=() kinds=() ws=() paths=() txt=(); used=0
 
@@ -125,47 +171,79 @@ print(round((y/r)/(x/c),3) if x and y else 2.2)' 2>/dev/null)
     fi
 
     if (( ${#pngs} )); then
-      printf '\e[?1049h\e[2J\e[H'   # alternate screen: nothing is left behind
+      # Build the whole frame first, draw the new images, and only then delete the old ones,
+      # all in one synchronized update: the screen never goes blank between images.
+      samedir=1; dir=${paths[1]:h:t}
+      for f in "${paths[@]}"; do [[ ${f:h:t} == $dir ]] || samedir=0; done
+      if (( samedir )); then label="$dir/  ${(j: :)names}"; else label=""; for f in "${paths[@]}"; do label+="${f:h:t}/${f:t}  "; done; fi
+      first=$cur; last=$(( i - 1 ))
+      frame=$'\e[?2026h'; imgs=''; newids=()
+      (( inalt )) || { printf '\e[?1049h'; inalt=1; _preview_focus_on; }
+      (( lastvis )) || frame+=$'\e[2J'
       col=1
+      # the cursor move rides inside the same passthrough as the image: tmux forwards images to
+      # Ghostty immediately but moves the real cursor lazily, so a plain CSI would land too late
       for ((j=1; j<=${#pngs}; j++)); do
-        printf '\e[1;%dH' $col
-        printf '%s\e_Ga=T,f=100,t=f,c=%d,r=%d,C=1,q=2;%s%s%s' "$pre" ${ws[j]} $rows "$(print -rn -- ${pngs[j]} | base64)" "$st" "$post"
+        id=$(( ++imgseq )); newids+=($id)
+        printf -v piece '%s\e[1;%dH%s\e_Ga=T,i=%d,f=100,t=f,c=%d,r=%d,C=1,q=2;%s%s%s' "$pre" $col "$e2" $id ${ws[j]} $rows "$(print -rn -- ${pngs[j]} | base64)" "$st" "$post"
+        frame+=$piece
+        # replay piece: place the already-transmitted image by id (no payload, no PNG decode)
+        printf -v piece '%s\e[1;%dH%s\e_Ga=p,i=%d,c=%d,r=%d,C=1,q=2%s%s' "$pre" $col "$e2" $id ${ws[j]} $rows "$st" "$post"
+        imgs+=$piece
         col=$(( col + ws[j] + gap ))
       done
-      printf '\e[%d;1H\e[2m[%d/%d] %s  (any key: next, o: open, q: quit)\e[0m' $(( rows + 2 )) $i $n "${(j: :)names}"
+      for id in $oldids; do
+        printf -v piece '%s\e_Ga=d,d=I,i=%d,q=2%s%s' "$pre" $id "$st" "$post"; frame+=$piece
+      done
+      printf -v piece '\e[%d;1H\e[2K\e[2m%s of %d  %s\e[0m\e[%d;1H\e[2K\e[2m(j/l/any: next, k/h: back, o: open, q: quit)\e[0m' \
+        $(( rows + 2 )) "$([[ $first == $last ]] && print $first || print $first-$last)" $n "$label" $(( rows + 3 ))
+      frame+=$piece$'\e[?2026l'
+      redrawframe=$'\e[?2026h'$imgs$piece$'\e[?2026l'   # replayed when focus comes back: only re-places the images Ghostty already holds
+      printf '%s' "$frame"
+      oldids=($newids); lastvis=1
       while true; do
-        read -rsk1 key
-        [[ $key == o ]] && { open "${paths[1]}"; continue; }
+        _preview_readkey
+        case $key in
+          o) open "${paths[1]}"; continue ;;
+          focus_out) continue ;;
+          focus_in) printf '%s' "$redrawframe"; continue ;;   # instant: same frame, same image ids
+
+          ignored) continue ;;
+        esac
         break
       done
-      _preview_clear
-      printf '\e[?1049l'
     elif [[ $k == audio ]]; then
-      printf '\e[?1049h\e[2J\e[H'
-      printf '♪  %s\n\n%s\n\n[%d/%d] playing (any key: next, q: quit)' "${f:t}" "$(afinfo "$f" 2>/dev/null | grep -E 'estimated duration|Data format' | head -2)" $(( i )) $n
+      _preview_alt_on
+      printf '♪  %s\n\n%s\n\n%d of %d  playing (j/l/any: next, k/h: back, q: quit)' "${f:t}" "$(afinfo "$f" 2>/dev/null | grep -E 'estimated duration|Data format' | head -2)" $cur $n
       afplay "$f" &!
       local apid=$!
-      read -rsk1 key
+      while true; do _preview_readkey; [[ $key == focus_* || $key == ignored ]] || break; done
       kill $apid 2>/dev/null
-      printf '\e[?1049l'
       (( i++ ))
     elif [[ $k == text ]]; then
       # all consecutive text files go into one pager session
       while (( i <= n )) && [[ $(_preview_kind "${files[i]}") == text ]]; do txt+=("${files[i]}"); (( i++ )); done
+      _preview_clear; oldids=(); lastvis=0; _preview_alt_off
       command bat --paging=always --color=always --style=header,numbers "${txt[@]}"
       key=''
     else
-      printf '\e[?1049h\e[2J\e[H'
+      _preview_alt_on
       command file -- "$f"; command ls -lh -- "$f" | awk '{print $5}'
-      printf '\n[%d/%d] binary file (any key: next, o: open, q: quit)' $i $n
+      printf '\n%d of %d  binary file (j/l/any: next, k/h: back, o: open, q: quit)' $cur $n
       while true; do
-        read -rsk1 key
-        [[ $key == o ]] && { open "$f"; continue; }
+        _preview_readkey
+        case $key in o) open "$f"; continue ;; focus_*|ignored) continue ;; esac
         break
       done
-      printf '\e[?1049l'
       (( i++ ))
     fi
-    [[ $key == q ]] && break
+    case $key in
+      q) break ;;
+      redraw) i=$cur ;;   # focus came back: draw the same screen again
+      k|h) if (( ${#hist} )); then i=${hist[-1]}; hist[-1]=(); else i=$cur; fi ;;   # back
+      j|l) if (( i > n )); then i=$cur; else hist+=($cur); fi ;;   # last screen: stay
+      *) hist+=($cur) ;;   # any other key: next, or close after the last one
+    esac
   done
+  _preview_clear; _preview_alt_off
 }
