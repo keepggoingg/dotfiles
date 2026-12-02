@@ -2,6 +2,8 @@
 # Claude Code hook: `claude-tmux-state busy|idle` marks the tmux pane running this chat while
 # Claude is working (pane option @claude_busy). tmux/theme.conf colours that window tab and shows
 # @claude_frame in it; `animate` (one per tmux server) turns the frame while any pane is busy.
+# An Esc interrupt fires no hook, so `animate` also watches the screen: a pane that showed
+# "esc to interrupt" in its footer and no longer does (for ~2 s) is not working any more.
 case $1 in
   busy|idle)
     [[ -n $TMUX && -n $TMUX_PANE ]] || exit 0
@@ -16,13 +18,24 @@ case $1 in
     fi ;;
   animate)
     tmux set-option -g @claude_anim $$
-    frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+    # Braille one dot row lower than the usual ⠋⠙⠹ set, which sits above the text's centre.
+    frames=(⠖ ⠲ ⢲ ⢰ ⣰ ⣠ ⣄ ⣆ ⡆ ⡖)
+    typeset -A seen missed
     i=0
     # Stops when nothing is busy, or when a newer animator took over.
     while [[ $(tmux list-panes -a -F '#{@claude_busy}' 2>/dev/null) == *1* &&
              $(tmux show-options -gqv @claude_anim) == $$ ]]; do
       tmux set-option -g @claude_frame ${frames[i++ % $#frames + 1]} \; refresh-client -S 2>/dev/null
       sleep 0.15
+      (( i % 6 )) && continue
+      for pane in $(tmux list-panes -a -f '#{@claude_busy}' -F '#{pane_id}' 2>/dev/null); do
+        if [[ $(tmux capture-pane -p -t $pane 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 4) == *'esc to interrupt'* ]]; then
+          seen[$pane]=1 missed[$pane]=0
+        elif (( seen[$pane] )) && (( ++missed[$pane] >= 2 )); then
+          tmux set-option -p -t $pane -u @claude_busy 2>/dev/null
+          seen[$pane]=0 missed[$pane]=0
+        fi
+      done
     done
     [[ $(tmux show-options -gqv @claude_anim) == $$ ]] && tmux set-option -gu @claude_anim ;;
 esac
