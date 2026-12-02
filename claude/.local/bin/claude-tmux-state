@@ -18,8 +18,8 @@ case $1 in
     fi ;;
   animate)
     tmux set-option -g @claude_anim $$
-    # Braille one dot row lower than the usual ⠋⠙⠹ set, which sits above the text's centre.
-    frames=(⠖ ⠲ ⢲ ⢰ ⣰ ⣠ ⣄ ⣆ ⡆ ⡖)
+    # A 2x2 square in the middle braille rows (level with the text), the gap going clockwise.
+    frames=(⠴ ⠦ ⠖ ⠲)
     typeset -A seen missed
     i=0
     # Stops when nothing is busy, or when a newer animator took over.
