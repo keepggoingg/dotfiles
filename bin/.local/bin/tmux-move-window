@@ -1,0 +1,14 @@
+#!/bin/sh
+# Move a window to the session NAME (created if missing) and follow it.
+# Usage: tmux-move-window WINDOW_ID NAME
+win=$1 name=$2
+[ -n "$name" ] || exit 0
+if tmux has-session -t "=$name" 2>/dev/null; then
+  tmux move-window -s "$win" -t "=$name:"
+else
+  dir=$(tmux display -p -t "$win" '#{pane_current_path}')
+  new=$(tmux new-session -d -P -F '#{session_id}:#{window_id}' -s "$name" -c "$dir") || exit 1
+  # replace the new session's empty window with the moved one
+  tmux move-window -s "$win" -t "${new%%:*}:" && tmux kill-window -t "${new#*:}"
+fi
+tmux switch-client -t "$win"
