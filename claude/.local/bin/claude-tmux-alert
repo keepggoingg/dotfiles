@@ -25,6 +25,7 @@ tty=$(tmux display-message -p -t "$TMUX_PANE" '#{pane_tty}' 2>/dev/null) || exit
 [[ -w $tty ]] && printf '\a' > "$tty"
 
 # macOS notification with a preview, unless you are already looking at this window.
+# Clicking it brings Ghostty forward and switches tmux to the pane that sent it.
 # CLAUDE_NOTIFY_ALWAYS=1 forces it (for testing).
 looking=$(tmux display-message -p -t "$TMUX_PANE" '#{&&:#{window_active},#{session_attached}}' 2>/dev/null)
 focused=$(tmux list-clients -F '#{client_flags}' 2>/dev/null | grep -c focused)
@@ -33,7 +34,11 @@ if [[ -n $CLAUDE_NOTIFY_ALWAYS || $looking != 1 || $focused == 0 ]]; then
   body=${${msg//$'\n'/ }:-Needs your attention}
   body=${body[1,140]}
   if command -v terminal-notifier >/dev/null; then
-    terminal-notifier -title "$title" -message "$body" -group "claude-$TMUX_PANE" -activate com.mitchellh.ghostty >/dev/null 2>&1
+    # The click runs outside tmux with a bare PATH: absolute tmux and the server socket. Prefer a
+    # client already on that session, so another terminal window is not pulled away from its own.
+    tm="${(q)commands[tmux]} -S ${(q)TMUX%%,*}"
+    click="c=\$($tm list-clients -t '$TMUX_PANE' -F '#{client_name}' | head -n 1); $tm switch-client \${c:+-c \"\$c\"} -Z -t '$TMUX_PANE'"
+    terminal-notifier -title "$title" -message "$body" -group "claude-$TMUX_PANE" -activate com.mitchellh.ghostty -execute "$click" >/dev/null 2>&1
   else
     osascript -e 'on run {t, b}' -e 'display notification b with title t' -e 'end run' "$title" "$body" >/dev/null 2>&1
   fi
