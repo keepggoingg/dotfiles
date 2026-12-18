@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# SessionEnd hook: commit and push the generic Claude config files of this repo.
+# The repo is PUBLIC, so only the allowlist below is ever staged (other uncommitted work in
+# the repo is left alone), and the added lines are scanned for anything private first:
+# generic patterns here, personal ones in a private file (the run is skipped without it).
+# Usage: claude-dotfiles-sync        (as a hook: runs in the background, one run at a time)
+#        claude-dotfiles-sync --now  (foreground, for testing)
+# Log: ~/Library/Logs/claude-dotfiles-sync.log
+set -u
+REPO="$HOME/dev/personal/dotfiles"
+LOG="$HOME/Library/Logs/claude-dotfiles-sync.log"
+LOCK="${TMPDIR:-/tmp}/claude-dotfiles-sync.lock"
+EXTRA="$HOME/dev/personal/claude-private/settings/dotfiles-leak-patterns"  # one ERE per line
+FILES=(claude/.claude/CLAUDE.md claude/.local/bin/claude-dotfiles-sync)
+GENERIC='/Users/[A-Za-z]|\b([0-9]{1,3}\.){3}[0-9]{1,3}\b|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE|glpat-|ghp_[A-Za-z0-9]{20}|sk-[A-Za-z0-9_-]{20}|(password|passwd|secret|token|api[_-]?key)[[:space:]]*[:=][[:space:]]*[^[:space:]<$]{8}'
+
+sync() {
+  cd "$REPO" || return 0
+  [[ -s "$EXTRA" ]] || { echo "no private pattern file, not pushing to a public repo"; return 1; }
+  [[ "$(git symbolic-ref --short -q HEAD)" == main ]] || { echo "not on main, skipped"; return 0; }
+  [[ -z "$(git status --porcelain -- "${FILES[@]}")" ]] && return 0
+  git add -N -- "${FILES[@]}"  # an untracked file must show up in the diff too
+  # The two pattern definitions at the top would match themselves: skip those lines.
+  added="$(git diff HEAD -U0 -- "${FILES[@]}" | grep -E '^\+[^+]' | grep -vE '^\+(GENERIC|EXTRA)=' || true)"
+  pattern="$GENERIC|$(paste -sd'|' "$EXTRA")"
+  if grep -qiE "$pattern" <<<"$added"; then
+    echo "private-looking content in the added lines, not committing:"
+    grep -iE "$pattern" <<<"$added" | cut -c1-50 | sed 's/^/  /'
+    return 1
+  fi
+  git add -- "${FILES[@]}" &&
+    git commit -qm "claude: update $(git diff --cached --name-only -- "${FILES[@]}" | xargs -n1 basename | paste -sd' ' -)" -- "${FILES[@]}" &&
+    git push -q origin main && git log --oneline -1
+}
+
+if [[ "${1:-}" == --now ]]; then sync; exit $?; fi
+cat >/dev/null  # drain the hook's JSON on stdin
+(
+  mkdir "$LOCK" 2>/dev/null || exit 0
+  trap 'rmdir "$LOCK"' EXIT
+  sleep 5  # let Claude finish writing
+  { echo "== $(date '+%F %T')"; sync; echo "exit $?"; } >>"$LOG" 2>&1
+) </dev/null >/dev/null 2>&1 &
+disown
+exit 0

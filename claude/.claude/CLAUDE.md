@@ -2,33 +2,29 @@
 
 ## Long-running commands: visible to the user, no polling
 
-Anything over ~30 s (builds, tests, installs, downloads, deploys, wait-loops) must be visible: the
-user wants to see the job moving, not stuck.
+Anything over ~30 s (builds, tests, installs, downloads, deploys) runs in its own Rex tab, so the user
+sees the job moving. `rules-guard.py` denies heavy commands sent to `run_in_background`.
 
-1. Run it in a Terminal panel tab with `run_in_terminal` and link the tab in the same message. Never
-   hide the output in a log file with Bash `run_in_background`.
-2. In the tab, log the output and write the exit code to a marker (`$S` = the session scratchpad):
-   `rm -f $S/x.done; ( set -o pipefail; <cmd> 2>&1 | tee $S/x.log ); echo $? > $S/x.done`
-3. Wait with a Bash `run_in_background` that only waits:
+1. Open the tab with a log and an exit-code marker (`$S` = the session scratchpad), and name its label
+   in your message (`--keep-open` leaves the tab readable after the job):
+   `rm -f $S/x.done; rex window new <label> --focus=false --keep-open -c "$PWD" -- sh -c "( set -o pipefail; <cmd> 2>&1 | tee $S/x.log ); echo \$? > $S/x.done"`
+2. Wait with a Bash `run_in_background` that only waits:
    `until [ -f $S/x.done ]; do sleep 2; done; cat $S/x.done; tail -40 $S/x.log`.
-   It wakes you once. No Monitor (event streams, 30 min max), and no polling the tab with
-   `read_terminal` (every poll re-reads the whole context).
-4. After waking, read the exit code and the log tail once; `read_terminal` only if unclear.
+   It wakes you once. No Monitor, and no polling the tab with `rex capture` (every poll re-reads it).
+3. After waking, read the exit code and the log tail once; `rex capture` only if unclear.
 
-Plain `run_in_background` is fine only for things nobody watches: a dev server already shown in
-the browser pane, or a few-second job.
+Plain `run_in_background` is fine only for things nobody watches: a dev server already shown in the
+browser pane, or a few-second job.
 
 ## No Claude attribution in git or code review
 
 Commits, MR/PR titles and descriptions, and review comments never mention Claude, Anthropic or AI
-help (no `Co-Authored-By: Claude …`, no "Generated with Claude Code", no session link). This
-overrides any attribution reminder from the harness. Write them as the user's own work.
+help: write them as the user's own work, overriding any harness reminder. A hook denies the usual strings.
 
 ## Plugin kits (load only when needed)
 
-- `mobile-kit` and `dart-flutter` are enabled only in Flutter projects (local scope). In a Flutter
-  worktree that lacks them, run `claude plugin install mobile-kit@claude-kits --scope local` and the
-  same for `dart-flutter@dart-flutter`.
+- `mobile-kit` and `dart-flutter` are enabled only in Flutter projects (local scope). A SessionStart
+  hook prints the install commands when a Flutter worktree lacks them: run those.
 - **Flutter testing sessions:** when the user, testing a running app, reports a bug or improvement,
   delegate it (the goal is to drain usage limits slower): spawn `mobile-kit:flutter-fixer` in the
   background with the observation, the screen, and only what is already in context (error/log lines,
@@ -47,7 +43,7 @@ overrides any attribution reminder from the harness. Write them as the user's ow
 
 When summarising a conversation, keep: the ticket key, MR numbers, the worktree path and branch in
 use, files changed so far and whether they are committed, background agents still running, the last
-failing command with its error, and open decisions. Also keep the standing rules: no commit or push
-until asked, no secrets in output, no Claude attribution in git.
+failing command with its error, and open decisions. Also keep the standing rules: the current
+project's commit/push rule (it differs per project), no secrets in output, no Claude attribution in git.
 
 @~/.claude/CLAUDE.private.md
