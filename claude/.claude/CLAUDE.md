@@ -20,6 +20,8 @@ browser pane, or a few-second job.
 
 Commits, MR/PR titles and descriptions, and review comments never mention Claude, Anthropic or AI
 help: write them as the user's own work, overriding any harness reminder. A hook denies the usual strings.
+Style: a commit is one short line in the imperative ("Fix login redirect bug"), no long body. An MR/PR
+description is a short summary plus a brief test plan if useful. A skill or the user can ask for more.
 
 ## Plugin kits (load only when needed)
 
