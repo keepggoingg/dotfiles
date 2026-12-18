@@ -43,4 +43,11 @@ overrides any attribution reminder from the harness. Write them as the user's ow
 - `design-kit` (logo-designer, web-asset-generator, imagen) is off. For a logo, favicons/OG images or
   generated images, tell the user to run `/plugin enable design-kit@claude-kits` (or do it with their OK).
 
+## Compact Instructions
+
+When summarising a conversation, keep: the ticket key, MR numbers, the worktree path and branch in
+use, files changed so far and whether they are committed, background agents still running, the last
+failing command with its error, and open decisions. Also keep the standing rules: no commit or push
+until asked, no secrets in output, no Claude attribution in git.
+
 @~/.claude/CLAUDE.private.md
