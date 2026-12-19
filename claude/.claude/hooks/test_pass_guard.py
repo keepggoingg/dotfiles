@@ -2,7 +2,7 @@ import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("g", os.path.join(os.path.dirname(os.path.abspath(__file__)), "pass-guard.py"))
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
 C = "PASSWORD_STORE_DIR=~/dev/pass-claude "
-S = "~/.claude/skills/pass-credentials/scripts/"
+S = "~/.claude/skills/pass/scripts/"
 CASES = {
  "deny": ["PASSWORD_STORE_DIR=~/dev/pass pass show a", "pass show a/b", "pass a/b", C + "pass show a/b", C + "pass show a | cat", "pass show a | head -1",
           "pass show a | tee f | pbcopy", "pass show a > f", "pass show a >f", "pass show a | pbcopy; pass show c",
@@ -24,6 +24,15 @@ CASES = {
 CASES["deny"] += ["/k/with-env.sh result/jira -- printenv JIRA_TOKEN"]
 CASES["ask"] += ["for f in a b; do mv $f ~/dev/pass-claude/; done", "if true; then cp x ~/dev/pass-claude/x; fi",
                  "/k/with-env.sh result/jira -- bash -c 'curl x'"]
+# A variable that merely holds the helper's path is not a helper call.
+CASES[None] += ["W=/k/with-env.sh; " + C + "$W result/jenkins -- bash -c 'curl x'",
+                "W=/k/with-env.sh; " + C + "$W a/b -- python3 x.py", "S=/k/run-with-secrets.sh"]
+# Quoted heredocs: text for `cat` is data; anything that could run it is still checked.
+CASES[None] += ["cat > f <<'EOF'\nit would bypass the list, Docker's repo\nEOF\ngh issue comment 1 --body-file f",
+                "cat <<'EOF' > f\npass show a\nEOF"]
+CASES["deny"] += ["bash <<'EOF'\npass show a\nEOF", "cat <<'EOF' | sh\npass show a\nEOF",
+                  "cat <<EOF\n$(pass show a)\nEOF", "cat <<'EOF'\nx\nEOF\npass show a",
+                  "cat > >(sh) <<'EOF'\npass show a\nEOF"]
 bad = [(c, want, g.judge(c)) for want, cs in CASES.items() for c in cs if g.judge(c) != want]
 for b in bad: print("FAIL want=%s got=%s: %r" % (b[1], b[2], b[0]))
 print(sum(map(len, CASES.values())), "cases,", len(bad), "failed")

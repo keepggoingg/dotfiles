@@ -31,5 +31,4 @@ print -rn -- "cd ${(q)cwd} && $cmd --resume $sid" | pbcopy
 state=$HOME/.local/state/claude; mkdir -p $state
 print -r -- "$(date +%Y-%m-%dT%H:%M:%S)	$profile	$sid	$cwd" >> $state/closed-sessions.tsv
 tail -n 50 $state/closed-sessions.tsv > $state/.tmp && mv $state/.tmp $state/closed-sessions.tsv
-[[ -n $TMUX ]] && tmux display "Claude $profile resume command copied" 2>/dev/null
 exit 0

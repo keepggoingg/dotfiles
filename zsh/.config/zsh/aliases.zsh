@@ -34,9 +34,9 @@ alias claude-personal='CLAUDE_CONFIG_DIR=$HOME/.claude-personal claude'
 
 # preview [-r ROWS] [-x] [path...]  — look at anything from the terminal (Ghostty, also inside tmux).
 #   dirs are walked recursively (dotfiles, node_modules, build skipped); files are shown in order:
-#   images, PDFs, videos, SVG, Office docs -> thumbnails, laid out in rows that fit the window
+#   images, PDFs, videos, SVG, HTML, Office docs -> thumbnails, laid out in rows that fit the window
 #                                             (PDF/video: first page/frame; `o` opens the real file)
-#   audio -> plays it (any key stops)       text/code/JSON/markdown -> bat in a pager
+#   audio -> plays it (any key stops)       text/code/JSON -> bat in a pager   markdown -> rendered with glow
 #   anything else -> file info
 # Keys: j/l/any key = next, k/h = back, q = quit, o = open in the default app. Images vanish when you leave.
 # Images are sent as a file path only (kitty protocol t=f), so it is instant even through tmux.
@@ -45,10 +45,30 @@ _preview_clear() {
   if [[ -n $TMUX ]]; then printf '\ePtmux;\e\e_Ga=d,q=2\e\e\\\e\\'; else printf '\e_Ga=d,q=2\e\\'; fi
 }
 
+# Delete only this pane's images (ids in $oldids, visible through dynamic scope), so a second
+# preview in another pane keeps its own images.
+_preview_clear_own() {
+  local id piece pre='' post='' st=$'\e\\'
+  [[ -n $TMUX ]] && { pre=$'\ePtmux;\e'; st=$'\e\e\\'; post=$'\e\\'; }
+  for id in $oldids; do
+    printf -v piece '%s\e_Ga=d,d=I,i=%d,q=2%s%s' "$pre" $id "$st" "$post"; printf '%s' "$piece"
+  done
+}
+
+# Origin of this pane on the real screen ("row col", 0-based), 0 0 outside tmux. Images are placed
+# with absolute screen coordinates, so inside a split tmux window they must be shifted by this.
+_preview_origin() {
+  [[ -n $TMUX ]] || { print "0 0"; return; }
+  local l t sp st
+  read -r l t sp st <<<"$(tmux display -p -t "$TMUX_PANE" '#{pane_left} #{pane_top} #{status-position} #{status}')"
+  [[ $sp == top ]] && { [[ $st == on ]] && st=1; [[ $st == off ]] && st=0; t=$(( t + st )); }
+  print "${t:-0} ${l:-0}"
+}
+
 _preview_kind() {
   case "${1:l}" in
     *.png|*.jpg|*.jpeg|*.gif|*.heic|*.webp|*.tif|*.tiff|*.bmp) print image ;;
-    *.pdf|*.svg|*.mov|*.mp4|*.m4v|*.mkv|*.webm|*.avi|*.key|*.pptx|*.docx|*.xlsx|*.pages|*.numbers) print ql ;;
+    *.pdf|*.svg|*.html|*.htm|*.mov|*.mp4|*.m4v|*.mkv|*.webm|*.avi|*.key|*.pptx|*.docx|*.xlsx|*.pages|*.numbers) print ql ;;
     *.mp3|*.wav|*.m4a|*.aac|*.flac|*.aiff|*.ogg) print audio ;;
     *) [[ $(command file -b --mime-encoding -- "$1" 2>/dev/null) == binary ]] && print binary || print text ;;
   esac
@@ -111,13 +131,13 @@ _preview_readkey() {
   else key=$c; fi
 }
 
-_preview_alt_on() { _preview_clear; oldids=(); lastvis=0; (( inalt )) || { printf '\e[?1049h'; inalt=1; _preview_focus_on; }; printf '\e[2J\e[H'; }
+_preview_alt_on() { _preview_clear_own; oldids=(); lastvis=0; (( inalt )) || { printf '\e[?1049h'; inalt=1; _preview_focus_on; }; printf '\e[2J\e[H'; }
 _preview_alt_off() { (( inalt )) && { _preview_focus_off; printf '\e[?1049l'; inalt=0; }; }
 
 preview() {
   zmodload zsh/mathfunc 2>/dev/null
   setopt local_options local_traps
-  local inalt=0 imgseq=0 lastvis=0 frame piece id imgs redrawframe rows=24 opt key a f k p n i j cur col used d w h first last dir label samedir
+  local inalt=0 imgseq=$(( ${TMUX_PANE#%} * 1000 )) org orow ocol lastvis=0 frame piece id imgs redrawframe rows=24 opt key a f k p n i j cur col used d w h first last dir label samedir
   local gap=2 pre='' post='' e2='' st=$'\e\\'
   while getopts "r:x" opt; do
     case $opt in r) rows=$OPTARG ;; x) _preview_clear; return ;; *) return 1 ;; esac
@@ -148,7 +168,7 @@ r,c,x,y=struct.unpack("HHHH",fcntl.ioctl(open("/dev/tty"),termios.TIOCGWINSZ,b"\
 print(round((y/r)/(x/c),3) if x and y else 2.2)' 2>/dev/null)
   [[ $ratio == <->.<-> ]] || ratio=2.2
 
-  trap '_preview_clear; _preview_alt_off; return 130' INT
+  trap '_preview_clear_own; _preview_alt_off; return 130' INT
   local -a pngs names kinds ws paths txt hist oldids newids
   i=1
   while (( i <= n )); do
@@ -180,15 +200,15 @@ print(round((y/r)/(x/c),3) if x and y else 2.2)' 2>/dev/null)
       frame=$'\e[?2026h'; imgs=''; newids=()
       (( inalt )) || { printf '\e[?1049h'; inalt=1; _preview_focus_on; }
       (( lastvis )) || frame+=$'\e[2J'
-      col=1
+      col=1; org=($(_preview_origin)); orow=${org[1]}; ocol=${org[2]}
       # the cursor move rides inside the same passthrough as the image: tmux forwards images to
       # Ghostty immediately but moves the real cursor lazily, so a plain CSI would land too late
       for ((j=1; j<=${#pngs}; j++)); do
         id=$(( ++imgseq )); newids+=($id)
-        printf -v piece '%s\e[1;%dH%s\e_Ga=T,i=%d,f=100,t=f,c=%d,r=%d,C=1,q=2;%s%s%s' "$pre" $col "$e2" $id ${ws[j]} $rows "$(print -rn -- ${pngs[j]} | base64)" "$st" "$post"
+        printf -v piece '%s\e[%d;%dH%s\e_Ga=T,i=%d,f=100,t=f,c=%d,r=%d,C=1,q=2;%s%s%s' "$pre" $(( orow + 1 )) $(( ocol + col )) "$e2" $id ${ws[j]} $rows "$(print -rn -- ${pngs[j]} | base64)" "$st" "$post"
         frame+=$piece
         # replay piece: place the already-transmitted image by id (no payload, no PNG decode)
-        printf -v piece '%s\e[1;%dH%s\e_Ga=p,i=%d,c=%d,r=%d,C=1,q=2%s%s' "$pre" $col "$e2" $id ${ws[j]} $rows "$st" "$post"
+        printf -v piece '%s\e[%d;%dH%s\e_Ga=p,i=%d,c=%d,r=%d,C=1,q=2%s%s' "$pre" $(( orow + 1 )) $(( ocol + col )) "$e2" $id ${ws[j]} $rows "$st" "$post"
         imgs+=$piece
         col=$(( col + ws[j] + gap ))
       done
@@ -206,7 +226,9 @@ print(round((y/r)/(x/c),3) if x and y else 2.2)' 2>/dev/null)
         case $key in
           o) open "${paths[1]}"; continue ;;
           focus_out) continue ;;
-          focus_in) printf '%s' "$redrawframe"; continue ;;   # instant: same frame, same image ids
+          focus_in) org=($(_preview_origin))
+                    if [[ ${org[1]} != $orow || ${org[2]} != $ocol ]]; then key=redraw; break; fi   # layout changed
+                    printf '%s' "$redrawframe"; continue ;;   # instant: same frame, same image ids
 
           ignored) continue ;;
         esac
@@ -222,9 +244,17 @@ print(round((y/r)/(x/c),3) if x and y else 2.2)' 2>/dev/null)
       (( i++ ))
     elif [[ $k == text ]]; then
       # all consecutive text files go into one pager session
-      while (( i <= n )) && [[ $(_preview_kind "${files[i]}") == text ]]; do txt+=("${files[i]}"); (( i++ )); done
-      _preview_clear; oldids=(); lastvis=0; _preview_alt_off
-      command bat --paging=always --color=always --style=header,numbers "${txt[@]}"
+      # (markdown files are rendered with glow, one at a time; other text goes to bat)
+      if [[ ${f:l} == *.md || ${f:l} == *.markdown ]] && (( $+commands[glow] )); then
+        txt=("$f"); (( i++ ))
+        _preview_clear_own; oldids=(); lastvis=0; _preview_alt_off
+        command glow -p -w ${COLUMNS:-100} "$f"
+      else
+        while (( i <= n )) && [[ $(_preview_kind "${files[i]}") == text ]] && ! [[ ${files[i]:l} == *.md || ${files[i]:l} == *.markdown ]]; do txt+=("${files[i]}"); (( i++ )); done
+        (( ${#txt} )) || { txt=("$f"); (( i++ )); }
+        _preview_clear_own; oldids=(); lastvis=0; _preview_alt_off
+        command bat --paging=always --color=always --style=header,numbers "${txt[@]}"
+      fi
       key=''
     else
       _preview_alt_on
@@ -245,5 +275,5 @@ print(round((y/r)/(x/c),3) if x and y else 2.2)' 2>/dev/null)
       *) hist+=($cur) ;;   # any other key: next, or close after the last one
     esac
   done
-  _preview_clear; _preview_alt_off
+  _preview_clear_own; _preview_alt_off
 }

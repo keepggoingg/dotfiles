@@ -31,6 +31,13 @@ def is_sink(cmd):
         return "--password-stdin" in cmd
     return name == "gh" and cmd[1:3] == ["auth", "login"] and "--with-token" in cmd
 
+# `cat <<'X'` alone on its line, optionally into a file: the body is data the
+# shell neither expands nor runs. Anything else on the line (a pipe, `;`,
+# another command, an unquoted delimiter) keeps the body under inspection.
+DATA_HEREDOC = re.compile(
+    r"""^([ \t]*cat(?:[ \t]+>>?[ \t]*[\w./~$-]+)?[ \t]+<<[ \t]*(['"])(\w+)\2"""
+    r"""(?:[ \t]+>>?[ \t]*[\w./~$-]+)?[ \t]*)\n(?:.*\n)*?\3$""", re.M)
+
 def split(command):
     """Return a list of pipelines, each a list of argv lists."""
     lex = shlex.shlex(command.replace("\\\n", " ").replace("\n", " ; "),
@@ -82,8 +89,10 @@ def claude_store(argv):
     return False
 
 def helper(argv):
-    """Verdict for the pass-credentials scripts, which decrypt internally."""
+    """Verdict for the pass scripts, which decrypt internally."""
     for i, tok in enumerate(argv[:3]):
+        if re.match(r"^\w+=", tok):
+            continue  # `W=/k/with-env.sh` only assigns a variable, it runs nothing
         name = os.path.basename(tok)
         if name == "store-from-clipboard.sh":
             return "ask"
@@ -100,6 +109,7 @@ def helper(argv):
 
 def judge(command, depth=0):
     """'deny', 'ask', 'allow' (one silent Claude-store pipeline) or None."""
+    command = DATA_HEREDOC.sub(r"\1", command)
     if not re.search(r"pass|\bgpg2?\b|\bpbpaste\b|-secrets?\.sh|with-env\.sh|store-from-clipboard", command):
         return None
     if re.search(r"(\$\(|`|<\()\s*(\w+=\S*\s+)*(\S*/)?pass\s+(?!(ls|find)\b)", command):
